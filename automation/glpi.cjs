@@ -29,7 +29,12 @@ async function glpiRequest(route,{headers={},method='GET',data,allowCreate=false
  if(!(method==='GET'&&reads.test(route))&&!(method==='POST'&&route==='/TicketTask'&&allowCreate))throw Error('Operação GLPI fora do escopo autorizado.');
  let response;
  try{response=await fetch(BASE+route,{method,headers:{Accept:'application/json','Content-Type':'application/json',...headers},body:data?JSON.stringify(data):undefined,redirect:'error',signal:AbortSignal.timeout(45000)});}catch{throw Error('Falha de conexão com o GLPI; confira a tarefa antes de repetir.');}
- if(!response.ok)throw Error(`GLPI recusou a operação (HTTP ${response.status}).`);
+ if(!response.ok){
+  let code='';try{const problem=await response.json();if(Array.isArray(problem)&&/^ERROR_[A-Z0-9_]{1,80}$/.test(problem[0]))code=problem[0];}catch{}
+  // Only a GLPI error identifier, never response text or credentials, goes to public logs.
+  if(code)console.error('Código de recusa GLPI: '+code);
+  throw Error(`GLPI recusou a operação (HTTP ${response.status})${code?' - '+code:''}.`);
+ }
  let body;try{body=await response.json();}catch{throw Error('Resposta GLPI inválida.');}
  return {body,range:response.headers.get('content-range')};
 }
