@@ -72,4 +72,18 @@ function allowedDuration(configs,date,minutes) {
   }
   return null;
 }
-module.exports={dailyPeriod,resolvePeriod,allowedDuration,projectFor,makePlan,matching,normalize};
+function saturdayItem(item) {
+  const day=new Date(item.entry.date+'T12:00:00Z');
+  day.setUTCDate(day.getUTCDate()+(6-day.getUTCDay()+7)%7);
+  const date=day.toISOString().slice(0,10);
+  const reference=item.entry.date.slice(8,10)+'/'+item.entry.date.slice(5,7);
+  return {...item,entry:{...item.entry,date},notes:item.notes+' - Ref. ao dia '+reference};
+}
+function projectMinutes(rows,projectId,date) {
+  return rows.filter(r=>!r.deleted&&String(r.project)===String(projectId)&&String(r.appointDate).slice(0,10)===date).reduce((total,r)=>{
+    const minutes=techproMinutes(r.appointmentTime);
+    if(!Number.isFinite(minutes))throw Error('Duração existente inválida; confira o Tech Pro.');
+    return total+minutes;
+  },0);
+}
+module.exports={dailyPeriod,resolvePeriod,allowedDuration,projectFor,makePlan,matching,normalize,saturdayItem,projectMinutes};
