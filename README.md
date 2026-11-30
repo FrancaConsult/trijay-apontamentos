@@ -44,3 +44,9 @@ Nenhum registro de produção deve ser incluído em commits, testes, logs ou art
 ## Validação
 
 Execute node --test tests/*.cjs. Cobertura: horários, datas, coluna H, exportação, backup, dia em São Paulo e atraso após meia-noite, AMS e exceções, multiplicidade e conciliação. A integração real requer usuário, dados importados e os três segredos.
+
+### Horas excedentes no sábado
+
+A automação usa o limite confirmado de 8 horas por dia e projeto (configurável por DAILY_PROJECT_LIMIT_MINUTES). Se um apontamento inteiro ultrapassar esse total, cadastra suas horas no sábado da mesma semana, no mesmo projeto, acrescentando `- Ref. ao dia DD/MM` à descrição original. A data e os horários originais permanecem no aplicativo; o status muda para Cadastrado somente após a confirmação no Tech Pro.
+
+O cálculo considera todos os registros ativos do projeto no destino, inclusive os criados manualmente. O sábado também deve estar liberado e comportar o registro dentro do limite. Não divide atividades, não tenta outro projeto e não transforma falhas genéricas em novas tentativas. Se sábado não estiver liberado, estiver lotado ou houver tentativa sem confirmação, a execução sinaliza a pendência para revisão. Uma nova execução reconhece tanto o lançamento original quanto o lançamento de sábado com referência, evitando duplicidades. A rotina diária permanece às 21h05 de São Paulo.
