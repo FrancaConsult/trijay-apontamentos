@@ -35,7 +35,7 @@ jobs:
         env:
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           GLPI_TASK_APP_TOKEN: ${{ secrets.GLPI_TASK_APP_TOKEN }}
-          GLPI_TASK_USER_TOKEN: ${{ secrets.GLPI_TASK_USER_TOKEN }}
+          GLPI_TASK_USER_TOKEN: ${{ secrets.GLPI_TASK_USER_TOKEN || secrets.GLPI_PERSONAL_TOKEN }}
           DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
           MANUAL_FROM: ${{ inputs.from_date }}
           MANUAL_TO: ${{ inputs.to_date }}
