@@ -50,3 +50,11 @@ Execute node --test tests/*.cjs. Cobertura: horários, datas, coluna H, exporta�
 A automação usa o limite confirmado de 8 horas por dia e projeto (configurável por DAILY_PROJECT_LIMIT_MINUTES). Se um apontamento inteiro ultrapassar esse total, cadastra suas horas no sábado da mesma semana, no mesmo projeto, acrescentando `- Ref. ao dia DD/MM` à descrição original. A data e os horários originais permanecem no aplicativo; o status muda para Cadastrado somente após a confirmação no Tech Pro.
 
 O cálculo considera todos os registros ativos do projeto no destino, inclusive os criados manualmente. O sábado também deve estar liberado e comportar o registro dentro do limite. Não divide atividades, não tenta outro projeto e não transforma falhas genéricas em novas tentativas. Se sábado não estiver liberado, estiver lotado ou houver tentativa sem confirmação, a execução sinaliza a pendência para revisão. Uma nova execução reconhece tanto o lançamento original quanto o lançamento de sábado com referência, evitando duplicidades. A rotina diária permanece às 21h05 de São Paulo.
+
+### Relatório de cada execução por e-mail
+
+O fluxo prepara um relatório privado com os cadastros confirmados, os lançamentos no sábado e suas referências, as tentativas sem confirmação e os erros. O destinatário é fixo: valdemir.franca@trijay.tech. O relatório fica apenas no diretório temporário do executor, não é publicado como artefato nem gravado no repositório ou nos logs públicos.
+
+Para ativar o envio pelo Brevo, valide um remetente no serviço e cadastre dois segredos em GitHub → Settings → Secrets and variables → Actions: BREVO_API_KEY (chave de API de envio, não chave SMTP) e MAIL_FROM (e-mail do remetente validado). Não envie a chave pelo chat. Sem esses segredos, os cadastros continuam sendo processados, mas a etapa de e-mail sinaliza falha e nenhum envio pode ser confirmado.
+
+O envio ocorre ao final da execução, também quando a etapa de cadastro ou seus testes falham. Aceite pela API significa recebimento pelo serviço para envio; a entrega final depende do serviço e da caixa postal. Falhas de envio não repetem cadastros e não geram uma nova tentativa automática do e-mail sem confirmação. Interrupções forçadas do executor podem impedir a etapa final.
