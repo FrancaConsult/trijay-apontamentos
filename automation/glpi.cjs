@@ -25,8 +25,8 @@ function glpiPlan(document,period) {
  return [...groups.values()].map(g=>({...g,notes:g.texts.join('\n'),fingerprint:crypto.createHash('sha256').update(JSON.stringify([g.ticketId,g.date,g.entries])).digest('hex')}));
 }
 async function glpiRequest(route,{headers={},method='GET',data,allowCreate=false}={}) {
- const reads=/^\/(?:initSession|killSession|getFullSession|Ticket\/\d+(?:\/TicketTask\?range=\d+-\d+)?|TicketTask\/\d+)$/;
- const context=method==='POST'&&route==='/changeActiveEntities'&&isDeepStrictEqual(data,{entities_id:'all',is_recursive:true});
+ const reads=/^\/(?:initSession|killSession|getFullSession|getMyProfiles|getActiveEntities|Ticket\/\d+(?:\/TicketTask\?range=\d+-\d+)?|TicketTask\/\d+)$/;
+ const context=method==='POST'&&((route==='/changeActiveEntities'&&isDeepStrictEqual(data,{entities_id:'all',is_recursive:true}))||(route==='/changeActiveProfile'&&Number.isSafeInteger(data?.profiles_id)&&data.profiles_id>0&&Object.keys(data).length===1));
  if(!(method==='GET'&&reads.test(route))&&!context&&!(method==='POST'&&route==='/TicketTask'&&allowCreate))throw Error('Operação GLPI fora do escopo autorizado.');
  let response;
  try{response=await fetch(BASE+route,{method,headers:{Accept:'application/json','Content-Type':'application/json',...headers},body:data?JSON.stringify(data):undefined,redirect:'error',signal:AbortSignal.timeout(45000)});}catch{throw Error('Falha de conexão com o GLPI; confira a tarefa antes de repetir.');}
@@ -69,12 +69,20 @@ async function runGlpi({env=process.env,now=new Date(),call=request,glpiCall=glp
  try {
   const login=await glpiCall('/initSession',{headers:{...headers,Authorization:'user_token '+user}});session=login.body?.session_token;
   if(typeof session!=='string'||!session)throw Error('Não foi possível abrir sessão no GLPI.');
-  const api=(route,o={})=>glpiCall(route,{...o,headers:{...headers,'Session-Token':session},allowCreate:!dry});
+  const api=async(route,o={})=>{try{return await glpiCall(route,{...o,headers:{...headers,'Session-Token':session},allowCreate:!dry});}catch(e){log('Etapa GLPI recusada: '+(o.method||'GET')+' '+route);throw e;}};
+  const profiles=(await api('/getMyProfiles')).body?.myprofiles;
+  const technician=Array.isArray(profiles)?profiles.filter(p=>p.name==='Technician'):[];
+  if(technician.length!==1||!Number.isSafeInteger(Number(technician[0].id)))throw Error('Não foi possível localizar um único perfil Technician já autorizado para sua conta.');
+  await api('/changeActiveProfile',{method:'POST',data:{profiles_id:Number(technician[0].id)}});
   // Select only entities already granted to this account, within this API session.
   await api('/changeActiveEntities',{method:'POST',data:{entities_id:'all',is_recursive:true}});
   const profile=(await api('/getFullSession')).body?.session;
   const author=Number(profile?.glpiID);
   if(!Number.isSafeInteger(author)||author<=0)throw Error('Não foi possível confirmar o usuário autor da sessão GLPI.');
+  if(profile?.glpiname!=='valdemir.franca')throw Error('O token não pertence ao usuário valdemir.franca; nenhuma tarefa será criada.');
+  if(profile?.glpiactiveprofile?.name!=='Technician')throw Error('A sessão GLPI não confirmou o perfil Technician.');
+  log('Conta GLPI confirmada: valdemir.franca; perfil Technician.');
+  log('Contexto GLPI: '+JSON.stringify({profileId:profile.glpiactiveprofile.id,ticket:profile.glpiactiveprofile.ticket,task:profile.glpiactiveprofile.task,entities:profile.glpiactiveentities}));
   if(!(Number(profile?.glpiactiveprofile?.task)&8192))throw Error('O perfil GLPI não permite conferir todo o histórico, incluindo tarefas privadas.');
   if(!dry&&!(Number(profile?.glpiactiveprofile?.task)&4096))throw Error('O perfil GLPI não permite criar tarefas neste fluxo.');
   let failed=0;
