@@ -19,7 +19,7 @@ async function request(base,route,{method='GET',data,headers={}}={}) {
   if(!body.trim())return null;
   try {return JSON.parse(body);} catch {throw Error('Resposta inesperada do serviço.');}
 }
-async function run({env=process.env,now=new Date(),call=request,log=console.log}={}) {
+async function run({env=process.env,now=new Date(),call=request,log=console.log,report=()=>{}}={}) {
   const secret=env.SUPABASE_SECRET_KEY?.trim();
   if(!secret||!env.TECHPRO_USERNAME||!env.TECHPRO_PASSWORD) throw Error('Cadastre os três segredos exigidos no repositório.');
   const dry=env.DRY_RUN!=='false';
@@ -39,6 +39,7 @@ async function run({env=process.env,now=new Date(),call=request,log=console.log}
   if(resumePrepared&&(!env.MANUAL_FROM||period.from!==period.to))throw Error('A retomada conferida exige uma única data manual.');
   log(workspace?`Supabase conectado. Registros na conta: ${workspace.document.entries.length}.`:'Supabase conectado. Importação ainda pendente.');
   const pending=plan.filter(i=>i.entry.status==='ready');
+  report({type:'start',period,dry,items:pending.map(i=>({id:i.entry.id,date:i.entry.date,project:i.project.techpro,notes:i.notes,minutes:i.minutes,state:'pending'}))});
   log(`Período: ${period.from} a ${period.to}. Prontos: ${pending.length}. Modo: ${dry?'conferência':'cadastro'}.`);
   if(!pending.length&&!dry) return;
   const login=await call(TP,'/autentication/login',{method:'POST',data:{user:env.TECHPRO_USERNAME,password:env.TECHPRO_PASSWORD,log:'',platform:'WEB',language:'PTBR'}});
@@ -101,6 +102,7 @@ async function run({env=process.env,now=new Date(),call=request,log=console.log}
       const before=new Set(rows.map(r=>String(r.appointment)));
       await sb(`timesheet_automation_receipts?owner_id=eq.${workspace.owner_id}&entry_id=eq.${encodeURIComponent(item.entry.id)}`,{method:'PATCH',data:{state:'uncertain'}});
       // Exactly one write. A failed or ambiguous response never triggers an automatic retry.
+      report({type:'item',id:item.entry.id,state:'unconfirmed',targetDate:target.entry.date,targetNotes:target.notes,saturday:target.entry.date!==item.entry.date});
       await tp('/appointment/create',{method:'POST',data:{user:auth.idUser,project:projectId,appointDate:target.entry.date,appointmentTime:duration,notes:target.notes}});
       rows=await list();
       const added=rows.filter(r=>!before.has(String(r.appointment))&&matching(r,target,projectId));
@@ -109,9 +111,11 @@ async function run({env=process.env,now=new Date(),call=request,log=console.log}
     } else reconciled++;
     used.add(String(match.appointment));
     if(!dry) {
+      report({type:'item',id:item.entry.id,state:'confirmed',targetDate:String(match.appointDate).slice(0,10),targetNotes:match.notes,saturday:String(match.appointDate).slice(0,10)!==item.entry.date});
       await sb('timesheet_automation_receipts?on_conflict=owner_id,entry_id',{method:'POST',headers:{Prefer:'resolution=merge-duplicates'},data:{owner_id:workspace.owner_id,entry_id:item.entry.id,fingerprint:item.fingerprint,state:'confirmed'}});
       const marked=await rpc('mark_timesheet_sent',{p_owner:workspace.owner_id,p_entry_id:item.entry.id,p_expected:item.entry,p_projects:workspace.document.projects});
       if(marked!==true) throw Error('O registro foi localizado no Tech Pro, mas mudou no aplicativo. Revise o status.');
+      report({type:'item',id:item.entry.id,state:'complete'});
     }
   }
   log(dry?`Conferência concluída. Já encontrados: ${reconciled}. Nenhuma gravação realizada.`:`Concluído. Criados: ${created}. Conciliados: ${reconciled}.`);
