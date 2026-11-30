@@ -5,18 +5,20 @@ const TO='valdemir.franca@trijay.tech';
 const br=date=>/^\d{4}-\d{2}-\d{2}$/.test(date||'')?date.slice(8,10)+'/'+date.slice(5,7)+'/'+date.slice(0,4):'não definido';
 function message(result,env={}) {
   const items=result.items||[],done=items.filter(i=>i.state==='complete'),sat=done.filter(i=>i.saturday);
-  const confirmed=items.filter(i=>i.state==='confirmed'),uncertain=items.filter(i=>i.state==='unconfirmed'),pending=items.filter(i=>i.state==='pending');
+  const confirmed=items.filter(i=>i.state==='confirmed'),uncertain=items.filter(i=>i.state==='unconfirmed'),pending=items.filter(i=>i.state==='pending'),skipped=items.filter(i=>i.state==='skipped');
+  const service=env.REPORT_SERVICE==='GLPI'?'GLPI':'Tech Pro';
   const ok=result.status==='success'&&env.WORKER_OUTCOME!=='failure';
   const period=result.period?`${br(result.period.from)} a ${br(result.period.to)}`:'Período não apurado';
-  const line=i=>`- ${i.project} | ${i.minutes} min | ${br(i.targetDate||i.date)} | ${i.targetNotes||i.notes}`;
+  const line=i=>`- ${i.project} | ${i.minutes} min | ${br(i.targetDate||i.date)} | ${i.targetNotes||i.notes}${i.error?' | Pendência: '+i.error:''}`;
   const section=(title,rows)=>title+'\n'+(rows.length?rows.map(line).join('\n'):'Nenhum.');
   const runUrl=env.GITHUB_REPOSITORY&&env.GITHUB_RUN_ID?`https://github.com/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`:'';
   return {subject:`[Trijay] ${ok?'Concluído':'Erro ou pendência'} - ${period}`,textContent:[
-    'Resultado da automação Tech Pro',period,
+    'Resultado da automação '+service,period,
     `Modo: ${result.dry?'somente conferência, sem cadastros':'cadastro'}.`,
     `Concluídos: ${done.length}. No sábado: ${sat.length}. Pendentes: ${pending.length+confirmed.length+uncertain.length}.`,
     section('Cadastros concluídos:',done),section('Lançados no sábado, com referência ao dia original:',sat),
-    section('Confirmados no Tech Pro, mas sem atualização concluída no aplicativo:',confirmed),
+    section('Ignorados: já existe tarefa do chamado na data:',skipped),
+    section('Confirmados no '+service+', mas sem atualização concluída do controle:',confirmed),
     section('Tentativas sem confirmação (não repetir sem conferir):',uncertain),section('Não processados:',pending),
     'Erros: '+(result.error||(ok?'Nenhum.':'A execução falhou antes de gerar o relatório. Consulte o histórico.')),
     runUrl?'Histórico da execução: '+runUrl:'',
