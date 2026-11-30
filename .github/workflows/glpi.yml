@@ -1,0 +1,50 @@
+name: Tarefas dos chamados GLPI
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Somente conferir o histórico, sem criar tarefas'
+        type: boolean
+        default: true
+      from_date:
+        description: 'Data inicial (AAAA-MM-DD)'
+        type: string
+        required: true
+      to_date:
+        description: 'Data final opcional (AAAA-MM-DD)'
+        type: string
+        required: false
+permissions:
+  contents: read
+concurrency:
+  group: glpi-timesheet-tasks
+  cancel-in-progress: false
+jobs:
+  glpi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Validar regras
+        run: node --test tests/*.cjs
+      - name: Conferir histórico e cadastrar novas tarefas GLPI
+        id: cadastro
+        env:
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          GLPI_TASK_APP_TOKEN: ${{ secrets.GLPI_TASK_APP_TOKEN }}
+          GLPI_TASK_USER_TOKEN: ${{ secrets.GLPI_TASK_USER_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+          MANUAL_FROM: ${{ inputs.from_date }}
+          MANUAL_TO: ${{ inputs.to_date }}
+        run: node automation/glpi.cjs
+      - name: Enviar relatório GLPI por e-mail
+        if: ${{ always() }}
+        env:
+          BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
+          MAIL_FROM: ${{ secrets.MAIL_FROM }}
+          WORKER_OUTCOME: ${{ steps.cadastro.outcome }}
+          REPORT_SERVICE: GLPI
+        run: node automation/notify.cjs
