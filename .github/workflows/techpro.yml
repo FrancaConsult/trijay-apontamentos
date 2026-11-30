@@ -38,6 +38,7 @@ jobs:
       - name: Validar regras
         run: node --test tests/*.cjs
       - name: Conferir e cadastrar os apontamentos do dia
+        id: cadastro
         env:
           TECHPRO_USERNAME: ${{ secrets.TECHPRO_USERNAME }}
           TECHPRO_PASSWORD: ${{ secrets.TECHPRO_PASSWORD }}
@@ -47,4 +48,11 @@ jobs:
           MANUAL_FROM: ${{ github.event_name == 'workflow_dispatch' && inputs.from_date || '' }}
           MANUAL_TO: ${{ github.event_name == 'workflow_dispatch' && inputs.to_date || '' }}
           RESUME_PREPARED: ${{ github.event_name == 'workflow_dispatch' && inputs.resume_prepared && 'true' || 'false' }}
-        run: node automation/run.cjs
+        run: node automation/execute.cjs
+      - name: Enviar resultado por e-mail
+        if: ${{ always() }}
+        env:
+          BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
+          MAIL_FROM: ${{ secrets.MAIL_FROM }}
+          WORKER_OUTCOME: ${{ steps.cadastro.outcome }}
+        run: node automation/notify.cjs
