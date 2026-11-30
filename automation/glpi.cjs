@@ -48,7 +48,7 @@ async function history(ticketId,api) {
 }
 async function runGlpi({env=process.env,now=new Date(),call=request,glpiCall=glpiRequest,report=()=>{},log=console.log}={}) {
  const secret=env.SUPABASE_SECRET_KEY?.trim(),app=env.GLPI_TASK_APP_TOKEN?.trim(),user=env.GLPI_TASK_USER_TOKEN?.trim();
- if(!secret||!app||!user)throw Error('Cadastre SUPABASE_SECRET_KEY, GLPI_TASK_APP_TOKEN e GLPI_TASK_USER_TOKEN no GitHub.');
+ if(!secret||!user)throw Error('Cadastre SUPABASE_SECRET_KEY e um token pessoal GLPI válido no GitHub.');
  const dry=env.DRY_RUN!=='false',period=resolvePeriod(env,now);
  const authHeaders={apikey:secret,...(secret.startsWith('eyJ')?{Authorization:'Bearer '+secret}:{})};
  const sb=(r,o={})=>call(SB,'/rest/v1/'+r,{...o,headers:{...authHeaders,...o.headers}});
@@ -59,7 +59,7 @@ async function runGlpi({env=process.env,now=new Date(),call=request,glpiCall=glp
  log(`Grupos GLPI no período: ${plan.length}. Modo: ${dry?'conferência':'cadastro'}.`);
  if(!plan.length)return;
  let session;
- const headers={'App-Token':app};
+ const headers=app?{'App-Token':app}:{};
  try {
   const login=await glpiCall('/initSession',{headers:{...headers,Authorization:'user_token '+user}});session=login.body?.session_token;
   if(typeof session!=='string'||!session)throw Error('Não foi possível abrir sessão no GLPI.');
