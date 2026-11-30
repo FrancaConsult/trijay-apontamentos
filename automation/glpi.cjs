@@ -26,7 +26,8 @@ function glpiPlan(document,period) {
 }
 async function glpiRequest(route,{headers={},method='GET',data,allowCreate=false}={}) {
  const reads=/^\/(?:initSession|killSession|getFullSession|Ticket\/\d+(?:\/TicketTask\?range=\d+-\d+)?|TicketTask\/\d+)$/;
- if(!(method==='GET'&&reads.test(route))&&!(method==='POST'&&route==='/TicketTask'&&allowCreate))throw Error('Operação GLPI fora do escopo autorizado.');
+ const context=method==='POST'&&route==='/changeActiveEntities'&&isDeepStrictEqual(data,{entities_id:'all',is_recursive:true});
+ if(!(method==='GET'&&reads.test(route))&&!context&&!(method==='POST'&&route==='/TicketTask'&&allowCreate))throw Error('Operação GLPI fora do escopo autorizado.');
  let response;
  try{response=await fetch(BASE+route,{method,headers:{Accept:'application/json','Content-Type':'application/json',...headers},body:data?JSON.stringify(data):undefined,redirect:'error',signal:AbortSignal.timeout(45000)});}catch{throw Error('Falha de conexão com o GLPI; confira a tarefa antes de repetir.');}
  if(!response.ok){
@@ -69,7 +70,11 @@ async function runGlpi({env=process.env,now=new Date(),call=request,glpiCall=glp
   const login=await glpiCall('/initSession',{headers:{...headers,Authorization:'user_token '+user}});session=login.body?.session_token;
   if(typeof session!=='string'||!session)throw Error('Não foi possível abrir sessão no GLPI.');
   const api=(route,o={})=>glpiCall(route,{...o,headers:{...headers,'Session-Token':session},allowCreate:!dry});
+  // Select only entities already granted to this account, within this API session.
+  await api('/changeActiveEntities',{method:'POST',data:{entities_id:'all',is_recursive:true}});
   const profile=(await api('/getFullSession')).body?.session;
+  const author=Number(profile?.glpiID);
+  if(!Number.isSafeInteger(author)||author<=0)throw Error('Não foi possível confirmar o usuário autor da sessão GLPI.');
   if(!(Number(profile?.glpiactiveprofile?.task)&8192))throw Error('O perfil GLPI não permite conferir todo o histórico, incluindo tarefas privadas.');
   if(!dry&&!(Number(profile?.glpiactiveprofile?.task)&4096))throw Error('O perfil GLPI não permite criar tarefas neste fluxo.');
   let failed=0;
@@ -95,7 +100,7 @@ async function runGlpi({env=process.env,now=new Date(),call=request,glpiCall=glp
     const added=await api('/TicketTask',{method:'POST',data:{input:{tickets_id:group.ticketId,content:'<p>'+group.texts.map(escape).join('<br>')+'</p>',actiontime:group.minutes*60,date:group.date+' '+group.start+':00',state:2,is_private:0}}});
     if(!Number.isInteger(added.body?.id))throw Error('GLPI não confirmou o identificador da tarefa criada.');
     const saved=(await api(`/TicketTask/${added.body.id}`)).body;
-    if(Number(saved?.tickets_id)!==group.ticketId||String(saved.date).slice(0,10)!==group.date||Number(saved.actiontime)!==group.minutes*60||Number(saved.state)!==2||plain(saved.content)!==plain(group.texts.map(escape).join('<br>')))throw Error('A tarefa GLPI não foi confirmada com data, texto e duração esperados.');
+    if(Number(saved?.users_id)!==author||Number(saved?.tickets_id)!==group.ticketId||String(saved.date).slice(0,10)!==group.date||Number(saved.actiontime)!==group.minutes*60||Number(saved.state)!==2||plain(saved.content)!==plain(group.texts.map(escape).join('<br>')))throw Error('A tarefa GLPI não foi confirmada com autor, data, texto e duração esperados.');
     report({type:'item',id:group.id,state:'confirmed'});
     await sb(`timesheet_automation_receipts?owner_id=eq.${workspace.owner_id}&entry_id=eq.${encodeURIComponent(group.id)}`,{method:'PATCH',data:{state:'confirmed'}});
     report({type:'item',id:group.id,state:'complete'});
