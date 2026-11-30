@@ -18,7 +18,7 @@ async function execute({env=process.env,worker=run}={}) {
     result.status='failure';
     // Internal worker messages never include response bodies or credentials.
     result.error=String(e.message||'Falha na execução.');
-    for(const secret of [env.TECHPRO_PASSWORD,env.SUPABASE_SECRET_KEY,env.BREVO_API_KEY])if(secret)result.error=result.error.split(secret).join('[oculto]');
+    for(const secret of [env.TECHPRO_PASSWORD,env.SUPABASE_SECRET_KEY,env.BREVO_API_KEY,env.GLPI_TASK_APP_TOKEN,env.GLPI_TASK_USER_TOKEN])if(secret)result.error=result.error.split(secret).join('[oculto]');
     process.exitCode=1;
     console.error('A execução encontrou um erro. Consulte o relatório privado por e-mail.');
   } finally {result.finishedAt=new Date().toISOString();save();}
