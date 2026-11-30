@@ -1,6 +1,6 @@
 'use strict';
 // No browser, password, token, activity text or response body is written to logs.
-const {resolvePeriod,allowedDuration,makePlan,matching,normalize}=require('./logic.cjs');
+const {resolvePeriod,allowedDuration,makePlan,matching,normalize,saturdayItem,projectMinutes}=require('./logic.cjs');
 const {isDeepStrictEqual}=require('node:util');
 const SB='https://ibakqnucwpdmzbwuaczz.supabase.co';
 const TP='https://trijayconsultoria.com.br/api';
@@ -23,6 +23,8 @@ async function run({env=process.env,now=new Date(),call=request,log=console.log}
   const secret=env.SUPABASE_SECRET_KEY?.trim();
   if(!secret||!env.TECHPRO_USERNAME||!env.TECHPRO_PASSWORD) throw Error('Cadastre os três segredos exigidos no repositório.');
   const dry=env.DRY_RUN!=='false';
+  const dailyLimit=Number(env.DAILY_PROJECT_LIMIT_MINUTES||480);
+  if(!Number.isInteger(dailyLimit)||dailyLimit<=0)throw Error('Limite diário por projeto inválido.');
   if(secret.startsWith('sb_publishable_')) throw Error('SUPABASE_SECRET_KEY contém uma chave publicável. Use a chave Secret keys do projeto.');
   // New opaque keys go only in apikey; legacy service-role JWTs also need Bearer.
   const serviceHeaders={apikey:secret,...(secret.startsWith('eyJ')?{Authorization:`Bearer ${secret}`}:{})};
@@ -66,7 +68,8 @@ async function run({env=process.env,now=new Date(),call=request,log=console.log}
     const candidates=projects.filter(p=>normalize(p.alias)===normalize(item.project.techpro));
     if(candidates.length!==1) throw Error('Projeto do aplicativo não corresponde a um único projeto disponível no Tech Pro.');
     const projectId=candidates[0].project;
-    const matches=rows.filter(r=>!used.has(String(r.appointment))&&matching(r,item,projectId));
+    const saturday=saturdayItem(item);
+    const matches=rows.filter(r=>!used.has(String(r.appointment))&&(matching(r,item,projectId)||matching(r,saturday,projectId)));
     let match=matches[0];
     if(item.entry.status==='sent') {if(match)used.add(String(match.appointment));continue;}
     const previous=receiptMap.get(item.entry.id);
@@ -76,7 +79,14 @@ async function run({env=process.env,now=new Date(),call=request,log=console.log}
       throw Error('Há uma tentativa anterior sem confirmação. Confira o Tech Pro antes de liberar uma nova tentativa.');
     }
     if(!match) {
-      const duration=allowedDuration(configs,item.entry.date,item.minutes);
+      let target=item;
+      if(projectMinutes(rows,projectId,item.entry.date)+item.minutes>dailyLimit) {
+        target=saturday;
+        if(target.entry.date===item.entry.date||projectMinutes(rows,projectId,target.entry.date)+item.minutes>dailyLimit)throw Error('O sábado também excederia o limite diário do projeto. Revise os apontamentos.');
+        log('Apontamento excedente destinado ao sábado, com referência à data original.');
+      }
+      if(target.notes.length>400)throw Error('A descrição com referência excede 400 caracteres. Revise o apontamento.');
+      const duration=allowedDuration(configs,target.entry.date,item.minutes);
       if(duration===null) {
         const dates=configs.flatMap(c=>c.userAppointmentConfig?.dates||[]);
         const intervals=configs.flatMap(c=>c.userAppointmentConfig?.interval||[]).filter(v=>typeof v==='string'&&/^[0-9:h., ]{1,12}$/i.test(v));
@@ -91,9 +101,9 @@ async function run({env=process.env,now=new Date(),call=request,log=console.log}
       const before=new Set(rows.map(r=>String(r.appointment)));
       await sb(`timesheet_automation_receipts?owner_id=eq.${workspace.owner_id}&entry_id=eq.${encodeURIComponent(item.entry.id)}`,{method:'PATCH',data:{state:'uncertain'}});
       // Exactly one write. A failed or ambiguous response never triggers an automatic retry.
-      await tp('/appointment/create',{method:'POST',data:{user:auth.idUser,project:projectId,appointDate:item.entry.date,appointmentTime:duration,notes:item.notes}});
+      await tp('/appointment/create',{method:'POST',data:{user:auth.idUser,project:projectId,appointDate:target.entry.date,appointmentTime:duration,notes:target.notes}});
       rows=await list();
-      const added=rows.filter(r=>!before.has(String(r.appointment))&&matching(r,item,projectId));
+      const added=rows.filter(r=>!before.has(String(r.appointment))&&matching(r,target,projectId));
       if(added.length!==1) throw Error('Gravação sem confirmação única. Confira o Tech Pro; o aplicativo permanece pendente.');
       match=added[0]; created++;
     } else reconciled++;
