@@ -1,0 +1,104 @@
+'use strict';
+const T=require('../core.js');
+const crypto=require('node:crypto');
+const {isDeepStrictEqual}=require('node:util');
+const {request}=require('./run.cjs');
+const {resolvePeriod}=require('./logic.cjs');
+const BASE='https://www.trijay.com.br/helpdesk/apirest.php';
+const SB='https://ibakqnucwpdmzbwuaczz.supabase.co';
+const escape=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+function plain(value) {
+ let s=String(value||'');
+ for(let i=0;i<5;i++)s=s.replace(/<[^>]*>/g,' ').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;|&apos;/g,"'").replace(/&nbsp;/g,' ').replace(/&#(\d+);/g,(_,n)=>String.fromCharCode(+n));
+ return s.replace(/\s+/g,' ').trim();
+}
+function glpiPlan(document,period) {
+ const db=T.validateBackup(document),groups=new Map();
+ for(const e of db.entries.filter(e=>e.date>=period.from&&e.date<=period.to&&['ready','sent'].includes(e.status)).sort((a,b)=>a.date.localeCompare(b.date)||a.start.localeCompare(b.start)||a.id.localeCompare(b.id))){
+  if(!/\bGLPI\b/i.test(e.activity))continue;
+  const ids=[...e.activity.matchAll(/\bGLPI\s*[-:#(]?\s*(\d+)\b/gi)].map(m=>Number(m[1]));
+  if(!ids.length||new Set(ids).size!==1||!Number.isSafeInteger(ids[0])||ids[0]<=0)throw Error('Há título GLPI sem um único número válido. Revise o aplicativo.');
+  const id=`glpi:${ids[0]}:${e.date}`,p=db.projects.find(p=>p.id===e.projectId);
+  if(!groups.has(id))groups.set(id,{id,ticketId:ids[0],date:e.date,start:e.start,project:`GLPI ${ids[0]}`,entries:[],texts:[],minutes:0});
+  const g=groups.get(id);g.entries.push(e);g.texts.push(T.description(e,p));g.minutes+=T.duration(e.start,e.end,e.nextDay);
+ }
+ return [...groups.values()].map(g=>({...g,notes:g.texts.join('\n'),fingerprint:crypto.createHash('sha256').update(JSON.stringify([g.ticketId,g.date,g.entries])).digest('hex')}));
+}
+async function glpiRequest(route,{headers={},method='GET',data,allowCreate=false}={}) {
+ const reads=/^\/(?:initSession|killSession|getFullSession|Ticket\/\d+(?:\/TicketTask\?range=\d+-\d+)?|TicketTask\/\d+)$/;
+ if(!(method==='GET'&&reads.test(route))&&!(method==='POST'&&route==='/TicketTask'&&allowCreate))throw Error('Operação GLPI fora do escopo autorizado.');
+ let response;
+ try{response=await fetch(BASE+route,{method,headers:{Accept:'application/json','Content-Type':'application/json',...headers},body:data?JSON.stringify(data):undefined,redirect:'error',signal:AbortSignal.timeout(45000)});}catch{throw Error('Falha de conexão com o GLPI; confira a tarefa antes de repetir.');}
+ if(!response.ok)throw Error(`GLPI recusou a operação (HTTP ${response.status}).`);
+ let body;try{body=await response.json();}catch{throw Error('Resposta GLPI inválida.');}
+ return {body,range:response.headers.get('content-range')};
+}
+async function history(ticketId,api) {
+ const all=[],seen=new Set();let offset=0;
+ for(let page=0;page<100;page++){
+  const {body,range}=await api(`/Ticket/${ticketId}/TicketTask?range=${offset}-${offset+199}`);
+  if(!Array.isArray(body))throw Error('Histórico GLPI não pôde ser confirmado.');
+  for(const task of body){if(!Number.isInteger(task.id)||seen.has(task.id)||Number(task.tickets_id)!==ticketId)throw Error('Histórico GLPI incompleto ou inconsistente.');seen.add(task.id);all.push(task);}
+  if(!body.length)return all;
+  const match=/^(\d+)-(\d+)\/(\d+)$/.exec(range||'');
+  if(!match||Number(match[1])!==offset||Number(match[2])-offset+1!==body.length)throw Error('Paginação do histórico GLPI sem confirmação.');
+  offset=Number(match[2])+1;if(offset>=Number(match[3]))return all;
+ }
+ throw Error('Histórico GLPI excede o limite de leitura segura.');
+}
+async function runGlpi({env=process.env,now=new Date(),call=request,glpiCall=glpiRequest,report=()=>{},log=console.log}={}) {
+ const secret=env.SUPABASE_SECRET_KEY?.trim(),app=env.GLPI_TASK_APP_TOKEN?.trim(),user=env.GLPI_TASK_USER_TOKEN?.trim();
+ if(!secret||!app||!user)throw Error('Cadastre SUPABASE_SECRET_KEY, GLPI_TASK_APP_TOKEN e GLPI_TASK_USER_TOKEN no GitHub.');
+ const dry=env.DRY_RUN!=='false',period=resolvePeriod(env,now);
+ const authHeaders={apikey:secret,...(secret.startsWith('eyJ')?{Authorization:'Bearer '+secret}:{})};
+ const sb=(r,o={})=>call(SB,'/rest/v1/'+r,{...o,headers:{...authHeaders,...o.headers}});
+ const work=await sb('rpc/get_automation_workspace',{method:'POST',data:{p_email:'valdemir.franca@trijay.tech'}});
+ if(!Array.isArray(work)||work.length!==1)throw Error('Não foi possível localizar uma única conta no aplicativo.');
+ const workspace=work[0],plan=glpiPlan(workspace.document,period);
+ report({type:'start',period,dry,items:plan.map(g=>({id:g.id,date:g.date,project:g.project,notes:g.notes,minutes:g.minutes,state:'pending'}))});
+ log(`Grupos GLPI no período: ${plan.length}. Modo: ${dry?'conferência':'cadastro'}.`);
+ if(!plan.length)return;
+ let session;
+ const headers={'App-Token':app};
+ try {
+  const login=await glpiCall('/initSession',{headers:{...headers,Authorization:'user_token '+user}});session=login.body?.session_token;
+  if(typeof session!=='string'||!session)throw Error('Não foi possível abrir sessão no GLPI.');
+  const api=(route,o={})=>glpiCall(route,{...o,headers:{...headers,'Session-Token':session},allowCreate:!dry});
+  const profile=(await api('/getFullSession')).body?.session;
+  if(!(Number(profile?.glpiactiveprofile?.task)&8192))throw Error('O perfil GLPI não permite conferir todo o histórico, incluindo tarefas privadas.');
+  if(!dry&&!(Number(profile?.glpiactiveprofile?.task)&4096))throw Error('O perfil GLPI não permite criar tarefas neste fluxo.');
+  let failed=0;
+  for(const group of plan){
+   try {
+    const ticket=(await api(`/Ticket/${group.ticketId}`)).body;
+    if(Number(ticket?.id)!==group.ticketId||ticket.is_deleted)throw Error('Chamado GLPI não localizado ou excluído.');
+    let tasks=await history(group.ticketId,api);
+    const existing=tasks.filter(t=>String(t.date).slice(0,10)===group.date);
+    if(existing.length){report({type:'item',id:group.id,state:'skipped'});continue;}
+    const receipts=await sb(`timesheet_automation_receipts?owner_id=eq.${workspace.owner_id}&entry_id=eq.${encodeURIComponent(group.id)}&select=entry_id,fingerprint,state`);
+    if(!Array.isArray(receipts))throw Error('Não foi possível conferir as tentativas anteriores.');
+    if(receipts.length)throw Error('Há tentativa GLPI anterior sem tarefa na data; revisão manual necessária.');
+    if(dry)continue;
+    if(Number(ticket.status)===6)throw Error('Chamado fechado: tarefa não cadastrada.');
+    const fresh=await sb('rpc/get_automation_workspace',{method:'POST',data:{p_email:'valdemir.franca@trijay.tech'}});
+    const current=glpiPlan(fresh[0]?.document,period).find(g=>g.id===group.id);
+    if(!isDeepStrictEqual(current,group))throw Error('O apontamento mudou durante a execução.');
+    tasks=await history(group.ticketId,api);
+    if(tasks.some(t=>String(t.date).slice(0,10)===group.date)){report({type:'item',id:group.id,state:'skipped'});continue;}
+    await sb('timesheet_automation_receipts',{method:'POST',data:{owner_id:workspace.owner_id,entry_id:group.id,fingerprint:group.fingerprint,state:'uncertain'}});
+    report({type:'item',id:group.id,state:'unconfirmed'});
+    const added=await api('/TicketTask',{method:'POST',data:{input:{tickets_id:group.ticketId,content:'<p>'+group.texts.map(escape).join('<br>')+'</p>',actiontime:group.minutes*60,date:group.date+' '+group.start+':00',state:2,is_private:0}}});
+    if(!Number.isInteger(added.body?.id))throw Error('GLPI não confirmou o identificador da tarefa criada.');
+    const saved=(await api(`/TicketTask/${added.body.id}`)).body;
+    if(Number(saved?.tickets_id)!==group.ticketId||String(saved.date).slice(0,10)!==group.date||Number(saved.actiontime)!==group.minutes*60||Number(saved.state)!==2||plain(saved.content)!==plain(group.texts.map(escape).join('<br>')))throw Error('A tarefa GLPI não foi confirmada com data, texto e duração esperados.');
+    report({type:'item',id:group.id,state:'confirmed'});
+    await sb(`timesheet_automation_receipts?owner_id=eq.${workspace.owner_id}&entry_id=eq.${encodeURIComponent(group.id)}`,{method:'PATCH',data:{state:'confirmed'}});
+    report({type:'item',id:group.id,state:'complete'});
+   }catch(e){failed++;report({type:'item',id:group.id,error:e.message});}
+  }
+  if(failed)throw Error(`${failed} grupo(s) GLPI com pendências. Consulte os detalhes do relatório.`);
+  log('Conferência GLPI concluída; resultados detalhados no relatório privado.');
+ }finally{if(session)await glpiCall('/killSession',{headers:{...headers,'Session-Token':session}}).catch(()=>log('A sessão GLPI não confirmou o encerramento.'));}
+}
+module.exports={runGlpi,glpiPlan,history,glpiRequest,plain};
+if(require.main===module)require('./execute.cjs').execute({worker:runGlpi});
