@@ -25,8 +25,8 @@ function glpiPlan(document,period) {
  return [...groups.values()].map(g=>({...g,notes:g.texts.join('\n'),fingerprint:crypto.createHash('sha256').update(JSON.stringify([g.ticketId,g.date,g.entries])).digest('hex')}));
 }
 async function glpiRequest(route,{headers={},method='GET',data,allowCreate=false}={}) {
- const reads=/^\/(?:initSession|killSession|getFullSession|getMyProfiles|getActiveEntities|Ticket\/\d+(?:\/TicketTask\?range=\d+-\d+)?|TicketTask\/\d+)$/;
- const context=method==='POST'&&((route==='/changeActiveEntities'&&isDeepStrictEqual(data,{entities_id:'all',is_recursive:true}))||(route==='/changeActiveProfile'&&Number.isSafeInteger(data?.profiles_id)&&data.profiles_id>0&&Object.keys(data).length===1));
+ const reads=/^\/(?:initSession|killSession|getFullSession|getMyProfiles|getMyEntities\?is_recursive=true|getActiveEntities|Ticket\/\d+(?:\/TicketTask\?range=\d+-\d+)?|TicketTask\/\d+)$/;
+ const context=method==='POST'&&((route==='/changeActiveEntities'&&Object.keys(data||{}).length===2&&data.is_recursive===true&&(data.entities_id==='all'||(Number.isSafeInteger(data.entities_id)&&data.entities_id>=0)))||(route==='/changeActiveProfile'&&Number.isSafeInteger(data?.profiles_id)&&data.profiles_id>0&&Object.keys(data).length===1));
  if(!(method==='GET'&&reads.test(route))&&!context&&!(method==='POST'&&route==='/TicketTask'&&allowCreate))throw Error('Operação GLPI fora do escopo autorizado.');
  let response;
  try{response=await fetch(BASE+route,{method,headers:{Accept:'application/json','Content-Type':'application/json',...headers},body:data?JSON.stringify(data):undefined,redirect:'error',signal:AbortSignal.timeout(45000)});}catch{throw Error('Falha de conexão com o GLPI; confira a tarefa antes de repetir.');}
@@ -74,6 +74,11 @@ async function runGlpi({env=process.env,now=new Date(),call=request,glpiCall=glp
   const technician=Array.isArray(profiles)?profiles.filter(p=>p.name==='Technician'):[];
   if(technician.length!==1||!Number.isSafeInteger(Number(technician[0].id)))throw Error('Não foi possível localizar um único perfil Technician já autorizado para sua conta.');
   await api('/changeActiveProfile',{method:'POST',data:{profiles_id:Number(technician[0].id)}});
+  const authorized=(await api('/getMyEntities?is_recursive=true')).body?.myentities;
+  if(!Array.isArray(authorized)||!authorized.length)throw Error('Não foi possível confirmar as entidades autorizadas para sua conta.');
+  const entityIds=[...new Set(authorized.map(e=>Number(e.id)))];
+  if(entityIds.some(id=>!Number.isSafeInteger(id)||id<0)||entityIds.length>100)throw Error('Lista de entidades autorizadas inválida.');
+  log('Entidades autorizadas no perfil Technician: '+entityIds.join(', '));
   // Select only entities already granted to this account, within this API session.
   await api('/changeActiveEntities',{method:'POST',data:{entities_id:'all',is_recursive:true}});
   const profile=(await api('/getFullSession')).body?.session;
@@ -88,7 +93,12 @@ async function runGlpi({env=process.env,now=new Date(),call=request,glpiCall=glp
   let failed=0;
   for(const group of plan){
    try {
-    const ticket=(await api(`/Ticket/${group.ticketId}`)).body;
+    let ticket,accessError;
+    for(const entityId of entityIds){
+     await api('/changeActiveEntities',{method:'POST',data:{entities_id:entityId,is_recursive:true}});
+     try{ticket=(await api(`/Ticket/${group.ticketId}`)).body;break;}catch(e){if(!e.message.includes('ERROR_RIGHT_MISSING'))throw e;accessError=e;}
+    }
+    if(!ticket)throw accessError||Error('Chamado não acessível nas entidades autorizadas.');
     if(Number(ticket?.id)!==group.ticketId||ticket.is_deleted)throw Error('Chamado GLPI não localizado ou excluído.');
     let tasks=await history(group.ticketId,api);
     const existing=tasks.filter(t=>String(t.date).slice(0,10)===group.date);
