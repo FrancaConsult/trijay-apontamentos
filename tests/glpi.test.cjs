@@ -9,6 +9,7 @@ function fixture({exists=false,timeout=false,previous=false,dry=false,privateAcc
   operations.push({route,...o});
   if(route==='/initSession')return {body:{session_token:'test-session'}};
   if(route==='/getMyProfiles')return {body:{myprofiles:[{id:6,name:'Technician'}]}};
+  if(route==='/getMyEntities?is_recursive=true')return {body:{myentities:[{id:2},{id:3}]}};
   if(route==='/changeActiveProfile')return {body:true};
   if(route==='/changeActiveEntities')return {body:true};
   if(route==='/getFullSession')return {body:{session:{glpiID:281,glpiname:'valdemir.franca',glpiactiveprofile:{id:6,name:'Technician',task:4096+(privateAccess?8192:0)}}}};
