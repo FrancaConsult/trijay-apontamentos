@@ -8,8 +8,10 @@ function fixture({exists=false,timeout=false,previous=false,dry=false,privateAcc
  const glpiCall=async(route,o={})=>{
   operations.push({route,...o});
   if(route==='/initSession')return {body:{session_token:'test-session'}};
+  if(route==='/getMyProfiles')return {body:{myprofiles:[{id:6,name:'Technician'}]}};
+  if(route==='/changeActiveProfile')return {body:true};
   if(route==='/changeActiveEntities')return {body:true};
-  if(route==='/getFullSession')return {body:{session:{glpiID:281,glpiactiveprofile:{task:4096+(privateAccess?8192:0)}}}};
+  if(route==='/getFullSession')return {body:{session:{glpiID:281,glpiname:'valdemir.franca',glpiactiveprofile:{id:6,name:'Technician',task:4096+(privateAccess?8192:0)}}}};
   if(route==='/killSession')return {body:true};
   if(route==='/Ticket/1234')return {body:{id:1234,status:2,is_deleted:0}};
   if(route.startsWith('/Ticket/1234/TicketTask?'))return {body:[...tasks],range:tasks.length?`0-${tasks.length-1}/${tasks.length}`:null};
@@ -31,7 +33,7 @@ test('cria uma tarefa Feito com duração em segundos, sem marcar o Tech Pro',as
  const f=fixture();await runGlpi(f.options);const writes=f.operations.filter(o=>o.method==='POST'&&o.route==='/TicketTask');assert.equal(writes.length,1);assert.equal(writes[0].data.input.actiontime,5400);assert.equal(writes[0].data.input.state,2);assert.equal(writes[0].data.input.date,'2026-11-16 09:00:00');assert(f.events.some(e=>e.state==='complete'));assert(!f.operations.some(o=>o.route.includes('mark_timesheet_sent')));
 });
 test('conferência não grava recibos ou tarefas',async()=>{
- const f=fixture({dry:true});await runGlpi(f.options);assert(!f.operations.some(o=>o.method==='POST'&&!o.route.includes('get_automation_workspace')&&o.route!=='/changeActiveEntities'));assert(f.operations.findIndex(o=>o.route==='/changeActiveEntities')<f.operations.findIndex(o=>o.route==='/Ticket/1234'));
+ const f=fixture({dry:true});await runGlpi(f.options);assert(!f.operations.some(o=>o.method==='POST'&&!o.route.includes('get_automation_workspace')&&!['/changeActiveEntities','/changeActiveProfile'].includes(o.route)));assert(f.operations.findIndex(o=>o.route==='/changeActiveEntities')<f.operations.findIndex(o=>o.route==='/Ticket/1234'));
 });
 test('falha de resposta ou confirmação incorreta nunca repete nem declara sucesso',async()=>{
  for(const opts of [{timeout:true},{wrongSaved:true}]){const f=fixture(opts);await assert.rejects(runGlpi(f.options),/pendências/);assert.equal(f.operations.filter(o=>o.route==='/TicketTask').length,1);assert(!f.events.some(e=>e.state==='complete'));assert(f.operations.some(o=>o.route==='/killSession'));}
