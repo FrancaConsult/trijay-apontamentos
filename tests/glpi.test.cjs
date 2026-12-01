@@ -1,9 +1,9 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const T=require('../core.js');
 const {glpiPlan,runGlpi,history,glpiRequest}=require('../automation/glpi.cjs');
-function fixture({exists=false,timeout=false,previous=false,dry=false,privateAccess=true,wrongSaved=false}={}) {
+function fixture({exists=false,taskOverrides={},timeout=false,previous=false,dry=false,privateAccess=true,wrongSaved=false}={}) {
  const entries=[{id:'one',projectId:'project-2',date:'2026-11-16',start:'09:00',end:'10:00',nextDay:false,activity:'Chamado GLPI 1234',status:'sent',updatedAt:null},{id:'two',projectId:'project-2',date:'2026-11-16',start:'11:00',end:'11:30',nextDay:false,activity:'GLPI (1234) - testes',status:'ready',updatedAt:null}];
- const document=T.validateBackup({schemaVersion:1,projects:T.seed(),entries}),operations=[],tasks=exists?[{id:1,tickets_id:1234,date:'2026-11-16 08:00:00',content:'Outra tarefa cadastrada',actiontime:60}]:[];
+ const document=T.validateBackup({schemaVersion:1,projects:T.seed(),entries}),operations=[],tasks=exists?[{id:1,tickets_id:1234,users_id:281,date:'2026-11-16 08:00:00',content:glpiPlan(document,{from:'2026-11-16',to:'2026-11-16'})[0].notes,actiontime:5400,...taskOverrides}]:[];
  const call=async(base,route,o={})=>{operations.push({route,...o});if(route.includes('get_automation_workspace'))return [{owner_id:'owner',document}];if(route.includes('timesheet_automation_receipts'))return o.method?null:previous?[{state:'uncertain'}]:[];throw Error('Consulta inesperada');};
  const glpiCall=async(route,o={})=>{
   operations.push({route,...o});
@@ -27,8 +27,13 @@ test('agrupa por número GLPI e data, soma todas as horas e preserva os textos',
  const f=fixture(),p=glpiPlan(f.document,{from:'2026-11-16',to:'2026-11-16'});assert.equal(p.length,1);assert.equal(p[0].minutes,90);assert.match(p[0].notes,/Chamado GLPI 1234/);assert.match(p[0].notes,/GLPI \(1234\) - testes/);
  f.document.entries[0].activity='GLPI 1234 e GLPI 5678';assert.throws(()=>glpiPlan(f.document,{from:'2026-11-16',to:'2026-11-16'}),/único número/);
 });
-test('tarefa em qualquer ponto do histórico e na mesma data impede cadastro',async()=>{
+test('mesmo chamado, data, autor, texto e duração impede novo cadastro',async()=>{
  const f=fixture({exists:true});await runGlpi(f.options);assert(!f.operations.some(o=>o.method==='POST'&&o.route==='/TicketTask'));assert(f.events.some(e=>e.state==='skipped'));
+});
+test('tarefas de outro usuário ou com texto, duração ou data diferentes não bloqueiam cadastro',async()=>{
+ for(const taskOverrides of [{users_id:999},{content:'Outra atividade'},{actiontime:60},{date:'2026-11-15 09:00:00'}]){
+  const f=fixture({exists:true,taskOverrides});await runGlpi(f.options);assert.equal(f.operations.filter(o=>o.method==='POST'&&o.route==='/TicketTask').length,1);assert(f.events.some(e=>e.state==='complete'));
+ }
 });
 test('cria uma tarefa Feito com duração em segundos, sem marcar o Tech Pro',async()=>{
  const f=fixture();await runGlpi(f.options);const writes=f.operations.filter(o=>o.method==='POST'&&o.route==='/TicketTask');assert.equal(writes.length,1);assert.equal(writes[0].data.input.actiontime,5400);assert.equal(writes[0].data.input.state,2);assert.equal(writes[0].data.input.date,'2026-11-16 09:00:00');assert(f.events.some(e=>e.state==='complete'));assert(!f.operations.some(o=>o.route.includes('mark_timesheet_sent')));
