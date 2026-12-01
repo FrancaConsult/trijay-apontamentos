@@ -14,7 +14,7 @@ function plain(value) {
 }
 function glpiPlan(document,period) {
  const db=T.validateBackup(document),groups=new Map();
- for(const e of db.entries.filter(e=>e.date>=period.from&&e.date<=period.to&&['ready','sent'].includes(e.status)).sort((a,b)=>a.date.localeCompare(b.date)||a.start.localeCompare(b.start)||a.id.localeCompare(b.id))){
+ for(const e of db.entries.filter(e=>e.date>=period.from&&e.date<=period.to&&['sent','glpi'].includes(e.status)).sort((a,b)=>a.date.localeCompare(b.date)||a.start.localeCompare(b.start)||a.id.localeCompare(b.id))){
   if(!/\bGLPI\b/i.test(e.activity))continue;
   const ids=[...e.activity.matchAll(/\bGLPI\s*[-:#(]?\s*(\d+)\b/gi)].map(m=>Number(m[1]));
   if(!ids.length||new Set(ids).size!==1||!Number.isSafeInteger(ids[0])||ids[0]<=0)throw Error('Há título GLPI sem um único número válido. Revise o aplicativo.');
@@ -64,6 +64,15 @@ async function runGlpi({env=process.env,now=new Date(),call=request,glpiCall=glp
  const work=await sb('rpc/get_automation_workspace',{method:'POST',data:{p_email:'valdemir.franca@trijay.tech'}});
  if(!Array.isArray(work)||work.length!==1)throw Error('Não foi possível localizar uma única conta no aplicativo.');
  const workspace=work[0],plan=glpiPlan(workspace.document,period);
+ const markGlpi=async group=>{
+  const rows=await sb('rpc/get_automation_workspace',{method:'POST',data:{p_email:'valdemir.franca@trijay.tech'}}),current=rows?.[0];
+  if(!current||!Number.isSafeInteger(Number(current.revision))||!isDeepStrictEqual(current.document.projects,workspace.document.projects))throw Error('Os dados mudaram antes da atualização do status GLPI.');
+  for(const expected of group.entries){const entry=current.document.entries.find(e=>e.id===expected.id);if(!isDeepStrictEqual(entry,expected))throw Error('O apontamento mudou antes da atualização do status GLPI.');}
+  if(group.entries.every(e=>e.status==='glpi'))return;
+  const ids=new Set(group.entries.map(e=>e.id)),document={...current.document,entries:current.document.entries.map(e=>ids.has(e.id)?{...e,status:'glpi',updatedAt:new Date().toISOString()}:e)};
+  const changed=await sb(`timesheet_workspaces?owner_id=eq.${workspace.owner_id}&revision=eq.${current.revision}&select=revision`,{method:'PATCH',headers:{Prefer:'return=representation'},data:{document,revision:Number(current.revision)+1,updated_at:new Date().toISOString()}});
+  if(!Array.isArray(changed)||changed.length!==1)throw Error('GLPI confirmado, mas o status mudou em outra sessão. Atualize o aplicativo.');
+ };
  report({type:'start',period,dry,items:plan.map(g=>({id:g.id,date:g.date,project:g.project,notes:g.notes,minutes:g.minutes,state:'pending'}))});
  log(`Grupos GLPI no período: ${plan.length}. Modo: ${dry?'conferência':'cadastro'}.`);
  if(!plan.length)return;
@@ -107,7 +116,7 @@ async function runGlpi({env=process.env,now=new Date(),call=request,glpiCall=glp
     const sameDay=tasks.filter(t=>String(t.date).slice(0,10)===group.date);
     report({type:'item',id:group.id,history:sameDay.map(t=>({taskId:t.id,ownAuthor:Number(t.users_id)===author,minutes:Number(t.actiontime)/60,sameText:plain(t.content)===plain(group.texts.map(escape).join('<br>')),matches:matchingTask(t,group,author)}))});
     const existing=tasks.filter(t=>matchingTask(t,group,author));
-    if(existing.length){report({type:'item',id:group.id,state:'skipped',taskIds:existing.map(t=>t.id)});continue;}
+    if(existing.length){if(!dry)await markGlpi(group);report({type:'item',id:group.id,state:'skipped',taskIds:existing.map(t=>t.id)});continue;}
     const receipts=await sb(`timesheet_automation_receipts?owner_id=eq.${workspace.owner_id}&entry_id=eq.${encodeURIComponent(group.id)}&select=entry_id,fingerprint,state`);
     if(!Array.isArray(receipts))throw Error('Não foi possível conferir as tentativas anteriores.');
     if(receipts.length)throw Error('Há tentativa GLPI anterior sem tarefa na data; revisão manual necessária.');
@@ -117,7 +126,7 @@ async function runGlpi({env=process.env,now=new Date(),call=request,glpiCall=glp
     const current=glpiPlan(fresh[0]?.document,period).find(g=>g.id===group.id);
     if(!isDeepStrictEqual(current,group))throw Error('O apontamento mudou durante a execução.');
     tasks=await history(group.ticketId,api);
-    if(tasks.some(t=>matchingTask(t,group,author))){report({type:'item',id:group.id,state:'skipped'});continue;}
+    if(tasks.some(t=>matchingTask(t,group,author))){await markGlpi(group);report({type:'item',id:group.id,state:'skipped'});continue;}
     await sb('timesheet_automation_receipts',{method:'POST',data:{owner_id:workspace.owner_id,entry_id:group.id,fingerprint:group.fingerprint,state:'uncertain'}});
     report({type:'item',id:group.id,state:'unconfirmed'});
     const added=await api('/TicketTask',{method:'POST',data:{input:{tickets_id:group.ticketId,content:'<p>'+group.texts.map(escape).join('<br>')+'</p>',actiontime:group.minutes*60,date:group.date+' '+group.start+':00',state:2,is_private:0}}});
@@ -125,6 +134,7 @@ async function runGlpi({env=process.env,now=new Date(),call=request,glpiCall=glp
     const saved=(await api(`/TicketTask/${added.body.id}`)).body;
     if(Number(saved?.users_id)!==author||Number(saved?.tickets_id)!==group.ticketId||String(saved.date).slice(0,10)!==group.date||Number(saved.actiontime)!==group.minutes*60||Number(saved.state)!==2||plain(saved.content)!==plain(group.texts.map(escape).join('<br>')))throw Error('A tarefa GLPI não foi confirmada com autor, data, texto e duração esperados.');
     report({type:'item',id:group.id,state:'confirmed'});
+    await markGlpi(group);
     await sb(`timesheet_automation_receipts?owner_id=eq.${workspace.owner_id}&entry_id=eq.${encodeURIComponent(group.id)}`,{method:'PATCH',data:{state:'confirmed'}});
     report({type:'item',id:group.id,state:'complete',taskId:added.body.id});
    }catch(e){failed++;report({type:'item',id:group.id,error:e.message});}
