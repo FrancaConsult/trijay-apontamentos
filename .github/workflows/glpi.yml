@@ -1,5 +1,8 @@
 name: Tarefas dos chamados GLPI
 on:
+  schedule:
+    # 00:20 UTC = 21:20 do dia anterior em São Paulo.
+    - cron: '20 0 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -36,9 +39,10 @@ jobs:
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           GLPI_TASK_APP_TOKEN: ${{ secrets.GLPI_TASK_APP_TOKEN }}
           GLPI_TASK_USER_TOKEN: ${{ secrets.GLPI_TASK_USER_TOKEN || secrets.GLPI_PERSONAL_TOKEN }}
-          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
-          MANUAL_FROM: ${{ inputs.from_date }}
-          MANUAL_TO: ${{ inputs.to_date }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+          TRIGGER_KIND: ${{ github.event_name }}
+          MANUAL_FROM: ${{ github.event_name == 'workflow_dispatch' && inputs.from_date || '' }}
+          MANUAL_TO: ${{ github.event_name == 'workflow_dispatch' && inputs.to_date || '' }}
         run: node automation/glpi.cjs
       - name: Enviar relatório GLPI por e-mail
         if: ${{ always() }}
