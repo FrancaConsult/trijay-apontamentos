@@ -37,7 +37,7 @@ function projectFor(entry, projects) {
 }
 function makePlan(document, period) {
   const db=T.validateBackup(document);
-  return db.entries.filter(e=>e.date>=period.from && e.date<=period.to && ['ready','sent'].includes(e.status)).map(e=>{
+  return db.entries.filter(e=>e.date>=period.from && e.date<=period.to && ['ready','sent','glpi'].includes(e.status)).map(e=>{
     const original=db.projects.find(p=>p.id===e.projectId), project=projectFor(e,db.projects);
     if(!project.techpro.trim()) throw Error('Preencha o projeto Tech Pro antes da execução.');
     const notes=T.description(e,original), minutes=T.duration(e.start,e.end,e.nextDay);
