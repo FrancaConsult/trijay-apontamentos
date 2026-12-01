@@ -24,6 +24,9 @@ function glpiPlan(document,period) {
  }
  return [...groups.values()].map(g=>({...g,notes:g.texts.join('\n'),fingerprint:crypto.createHash('sha256').update(JSON.stringify([g.ticketId,g.date,g.entries])).digest('hex')}));
 }
+function matchingTask(task,group,author) {
+ return Number(task.tickets_id)===group.ticketId&&String(task.date).slice(0,10)===group.date&&Number(task.users_id)===author&&Number(task.actiontime)===group.minutes*60&&plain(task.content)===plain(group.texts.map(escape).join('<br>'));
+}
 async function glpiRequest(route,{headers={},method='GET',data,allowCreate=false}={}) {
  const reads=/^\/(?:initSession|killSession|getFullSession|getMyProfiles|getMyEntities\?is_recursive=true|getActiveEntities|Ticket\/\d+(?:\/TicketTask\?range=\d+-\d+)?|TicketTask\/\d+)$/;
  const context=method==='POST'&&((route==='/changeActiveEntities'&&Object.keys(data||{}).length===2&&data.is_recursive===true&&(data.entities_id==='all'||(Number.isSafeInteger(data.entities_id)&&data.entities_id>=0)))||(route==='/changeActiveProfile'&&Number.isSafeInteger(data?.profiles_id)&&data.profiles_id>0&&Object.keys(data).length===1));
@@ -101,8 +104,10 @@ async function runGlpi({env=process.env,now=new Date(),call=request,glpiCall=glp
     if(!ticket)throw accessError||Error('Chamado não acessível nas entidades autorizadas.');
     if(Number(ticket?.id)!==group.ticketId||ticket.is_deleted)throw Error('Chamado GLPI não localizado ou excluído.');
     let tasks=await history(group.ticketId,api);
-    const existing=tasks.filter(t=>String(t.date).slice(0,10)===group.date);
-    if(existing.length){report({type:'item',id:group.id,state:'skipped'});continue;}
+    const sameDay=tasks.filter(t=>String(t.date).slice(0,10)===group.date);
+    report({type:'item',id:group.id,history:sameDay.map(t=>({taskId:t.id,ownAuthor:Number(t.users_id)===author,minutes:Number(t.actiontime)/60,sameText:plain(t.content)===plain(group.texts.map(escape).join('<br>')),matches:matchingTask(t,group,author)}))});
+    const existing=tasks.filter(t=>matchingTask(t,group,author));
+    if(existing.length){report({type:'item',id:group.id,state:'skipped',taskIds:existing.map(t=>t.id)});continue;}
     const receipts=await sb(`timesheet_automation_receipts?owner_id=eq.${workspace.owner_id}&entry_id=eq.${encodeURIComponent(group.id)}&select=entry_id,fingerprint,state`);
     if(!Array.isArray(receipts))throw Error('Não foi possível conferir as tentativas anteriores.');
     if(receipts.length)throw Error('Há tentativa GLPI anterior sem tarefa na data; revisão manual necessária.');
@@ -112,7 +117,7 @@ async function runGlpi({env=process.env,now=new Date(),call=request,glpiCall=glp
     const current=glpiPlan(fresh[0]?.document,period).find(g=>g.id===group.id);
     if(!isDeepStrictEqual(current,group))throw Error('O apontamento mudou durante a execução.');
     tasks=await history(group.ticketId,api);
-    if(tasks.some(t=>String(t.date).slice(0,10)===group.date)){report({type:'item',id:group.id,state:'skipped'});continue;}
+    if(tasks.some(t=>matchingTask(t,group,author))){report({type:'item',id:group.id,state:'skipped'});continue;}
     await sb('timesheet_automation_receipts',{method:'POST',data:{owner_id:workspace.owner_id,entry_id:group.id,fingerprint:group.fingerprint,state:'uncertain'}});
     report({type:'item',id:group.id,state:'unconfirmed'});
     const added=await api('/TicketTask',{method:'POST',data:{input:{tickets_id:group.ticketId,content:'<p>'+group.texts.map(escape).join('<br>')+'</p>',actiontime:group.minutes*60,date:group.date+' '+group.start+':00',state:2,is_private:0}}});
@@ -121,12 +126,12 @@ async function runGlpi({env=process.env,now=new Date(),call=request,glpiCall=glp
     if(Number(saved?.users_id)!==author||Number(saved?.tickets_id)!==group.ticketId||String(saved.date).slice(0,10)!==group.date||Number(saved.actiontime)!==group.minutes*60||Number(saved.state)!==2||plain(saved.content)!==plain(group.texts.map(escape).join('<br>')))throw Error('A tarefa GLPI não foi confirmada com autor, data, texto e duração esperados.');
     report({type:'item',id:group.id,state:'confirmed'});
     await sb(`timesheet_automation_receipts?owner_id=eq.${workspace.owner_id}&entry_id=eq.${encodeURIComponent(group.id)}`,{method:'PATCH',data:{state:'confirmed'}});
-    report({type:'item',id:group.id,state:'complete'});
+    report({type:'item',id:group.id,state:'complete',taskId:added.body.id});
    }catch(e){failed++;report({type:'item',id:group.id,error:e.message});}
   }
   if(failed)throw Error(`${failed} grupo(s) GLPI com pendências. Consulte os detalhes do relatório.`);
   log('Conferência GLPI concluída; resultados detalhados no relatório privado.');
  }finally{if(session)await glpiCall('/killSession',{headers:{...headers,'Session-Token':session}}).catch(()=>log('A sessão GLPI não confirmou o encerramento.'));}
 }
-module.exports={runGlpi,glpiPlan,history,glpiRequest,plain};
+module.exports={runGlpi,glpiPlan,history,glpiRequest,plain,matchingTask};
 if(require.main===module)require('./execute.cjs').execute({worker:runGlpi});
