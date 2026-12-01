@@ -2,9 +2,9 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const T=require('../core.js');
 const {glpiPlan,runGlpi,history,glpiRequest}=require('../automation/glpi.cjs');
 function fixture({exists=false,taskOverrides={},timeout=false,previous=false,dry=false,privateAccess=true,wrongSaved=false}={}) {
- const entries=[{id:'one',projectId:'project-2',date:'2026-11-16',start:'09:00',end:'10:00',nextDay:false,activity:'Chamado GLPI 1234',status:'sent',updatedAt:null},{id:'two',projectId:'project-2',date:'2026-11-16',start:'11:00',end:'11:30',nextDay:false,activity:'GLPI (1234) - testes',status:'ready',updatedAt:null}];
+ const entries=[{id:'one',projectId:'project-2',date:'2026-11-16',start:'09:00',end:'10:00',nextDay:false,activity:'Chamado GLPI 1234',status:'sent',updatedAt:null},{id:'two',projectId:'project-2',date:'2026-11-16',start:'11:00',end:'11:30',nextDay:false,activity:'GLPI (1234) - testes',status:'sent',updatedAt:null}];
  const document=T.validateBackup({schemaVersion:1,projects:T.seed(),entries}),operations=[],tasks=exists?[{id:1,tickets_id:1234,users_id:281,date:'2026-11-16 08:00:00',content:glpiPlan(document,{from:'2026-11-16',to:'2026-11-16'})[0].notes,actiontime:5400,...taskOverrides}]:[];
- const call=async(base,route,o={})=>{operations.push({route,...o});if(route.includes('get_automation_workspace'))return [{owner_id:'owner',document}];if(route.includes('timesheet_automation_receipts'))return o.method?null:previous?[{state:'uncertain'}]:[];throw Error('Consulta inesperada');};
+ const call=async(base,route,o={})=>{operations.push({route,...o});if(route.includes('get_automation_workspace'))return [{owner_id:'owner',revision:1,document}];if(route.startsWith('/rest/v1/timesheet_workspaces?'))return [{revision:2}];if(route.includes('timesheet_automation_receipts'))return o.method?null:previous?[{state:'uncertain'}]:[];throw Error('Consulta inesperada');};
  const glpiCall=async(route,o={})=>{
   operations.push({route,...o});
   if(route==='/initSession')return {body:{session_token:'test-session'}};
@@ -54,3 +54,5 @@ test('leitura paginada não ignora uma tarefa em página posterior',async()=>{
 test('cliente GLPI bloqueia outros endpoints, métodos e escrita no modo leitura',async()=>{
  for(const [route,opts] of [['/Ticket/1234',{method:'POST',allowCreate:true}],['/TicketTask',{method:'POST'}],['/User/1',{}]])await assert.rejects(glpiRequest(route,opts),/fora do escopo/);
 });
+
+test('GLPI aguarda TechPro e atualiza status somente após confirmar tarefa',async()=>{const f=fixture();f.document.entries.forEach(e=>e.status='ready');assert.equal(glpiPlan(f.document,{from:'2026-11-16',to:'2026-11-16'}).length,0);const g=fixture();await runGlpi(g.options);const read=g.operations.findIndex(o=>o.route==='/TicketTask/20'),patch=g.operations.findIndex(o=>o.method==='PATCH'&&o.route.startsWith('/rest/v1/timesheet_workspaces?'));assert(patch>read);assert(g.operations[patch].data.document.entries.every(e=>e.status==='glpi'));});
