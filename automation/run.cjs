@@ -63,7 +63,7 @@ async function run({env=process.env,now=new Date(),call=request,log=console.log,
   const receipts=await sb(`timesheet_automation_receipts?owner_id=eq.${workspace.owner_id}&select=entry_id,fingerprint,state`);
   const receiptMap=new Map(receipts.map(r=>[r.entry_id,r]));
   // Reserve matches for sent entries first, preserving the multiplicity of identical periods.
-  const items=[...plan.filter(i=>i.entry.status==='sent'),...pending];
+  const items=[...plan.filter(i=>['sent','glpi'].includes(i.entry.status)),...pending];
   let reconciled=0,created=0;
   for(const item of items) {
     const candidates=projects.filter(p=>normalize(p.alias)===normalize(item.project.techpro));
@@ -72,7 +72,7 @@ async function run({env=process.env,now=new Date(),call=request,log=console.log,
     const saturday=saturdayItem(item);
     const matches=rows.filter(r=>!used.has(String(r.appointment))&&(matching(r,item,projectId)||matching(r,saturday,projectId)));
     let match=matches[0];
-    if(item.entry.status==='sent') {if(match)used.add(String(match.appointment));continue;}
+    if(['sent','glpi'].includes(item.entry.status)) {if(match)used.add(String(match.appointment));continue;}
     const previous=receiptMap.get(item.entry.id);
     if(previous && previous.fingerprint!==item.fingerprint) throw Error('Um apontamento já processado foi alterado. Revise manualmente.');
     if(!match && previous && !(resumePrepared&&previous.state==='prepared')) {
