@@ -9,7 +9,7 @@ function message(result,env={}) {
   const service=env.REPORT_SERVICE==='GLPI'?'GLPI':'Tech Pro';
   const ok=result.status==='success'&&env.WORKER_OUTCOME!=='failure';
   const period=result.period?`${br(result.period.from)} a ${br(result.period.to)}`:'Período não apurado';
-  const line=i=>`- ${i.project} | ${i.minutes} min | ${br(i.targetDate||i.date)} | ${i.targetNotes||i.notes}${i.error?' | Pendência: '+i.error:''}`;
+  const line=i=>`- ${i.project} | ${i.minutes} min | ${br(i.targetDate||i.date)} | ${i.targetNotes||i.notes}${i.taskId?' | Tarefa criada: '+i.taskId:''}${i.error?' | Pendência: '+i.error:''}`;
   const section=(title,rows)=>title+'\n'+(rows.length?rows.map(line).join('\n'):'Nenhum.');
   const runUrl=env.GITHUB_REPOSITORY&&env.GITHUB_RUN_ID?`https://github.com/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`:'';
   return {subject:`[Trijay] ${ok?'Concluído':'Erro ou pendência'} - ${period}`,textContent:[
@@ -17,7 +17,8 @@ function message(result,env={}) {
     `Modo: ${result.dry?'somente conferência, sem cadastros':'cadastro'}.`,
     `Concluídos: ${done.length}. No sábado: ${sat.length}. Pendentes: ${pending.length+confirmed.length+uncertain.length}.`,
     section('Cadastros concluídos:',done),section('Lançados no sábado, com referência ao dia original:',sat),
-    section('Ignorados: já existe tarefa do chamado na data:',skipped),
+    section('Ignorados: já existe tarefa com mesmo chamado, data, autor, texto e duração:',skipped),
+    service==='GLPI'?'Conferência das tarefas existentes na data:\n'+items.map(i=>`${i.project} | ${br(i.date)}: `+(i.history?.length?i.history.map(t=>`tarefa ${t.taskId}; autor ${t.ownAuthor?'valdemir.franca':'outro usuário'}; ${t.minutes} min; texto ${t.sameText?'igual':'diferente'}; ${t.matches?'duplicidade confirmada':'não corresponde ao apontamento'}`).join(' / '):'nenhuma tarefa anterior.')).join('\n'):'',
     section('Confirmados no '+service+', mas sem atualização concluída do controle:',confirmed),
     section('Tentativas sem confirmação (não repetir sem conferir):',uncertain),section('Não processados:',pending),
     'Erros: '+(result.error||(ok?'Nenhum.':'A execução falhou antes de gerar o relatório. Consulte o histórico.')),
