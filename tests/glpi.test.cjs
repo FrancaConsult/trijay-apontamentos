@@ -1,10 +1,10 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const T=require('../core.js');
 const {glpiPlan,runGlpi,history,glpiRequest}=require('../automation/glpi.cjs');
-function fixture({exists=false,taskOverrides={},timeout=false,previous=false,dry=false,privateAccess=true,wrongSaved=false}={}) {
+function fixture({exists=false,taskOverrides={},timeout=false,previous=false,previousConfirmed=false,dry=false,privateAccess=true,wrongSaved=false}={}) {
  const entries=[{id:'one',projectId:'project-2',date:'2026-11-16',start:'09:00',end:'10:00',nextDay:false,activity:'Chamado GLPI 1234',status:'sent',updatedAt:null},{id:'two',projectId:'project-2',date:'2026-11-16',start:'11:00',end:'11:30',nextDay:false,activity:'GLPI (1234) - testes',status:'sent',updatedAt:null}];
  const document=T.validateBackup({schemaVersion:1,projects:T.seed(),entries}),operations=[],tasks=exists?[{id:1,tickets_id:1234,users_id:281,date:'2026-11-16 08:00:00',content:glpiPlan(document,{from:'2026-11-16',to:'2026-11-16'})[0].notes,actiontime:5400,...taskOverrides}]:[];
- const call=async(base,route,o={})=>{operations.push({route,...o});if(route.includes('get_automation_workspace'))return [{owner_id:'owner',revision:1,document}];if(route.startsWith('/rest/v1/timesheet_workspaces?'))return [{revision:2}];if(route.includes('timesheet_automation_receipts'))return o.method?null:previous?[{state:'uncertain'}]:[];throw Error('Consulta inesperada');};
+ const call=async(base,route,o={})=>{operations.push({route,...o});if(route.includes('get_automation_workspace'))return [{owner_id:'owner',revision:1,document}];if(route.startsWith('/rest/v1/timesheet_workspaces?'))return [{revision:2}];if(route.includes('timesheet_automation_receipts'))return o.method?null:previousConfirmed?[{state:'confirmed'}]:previous?[{state:'uncertain'}]:[];throw Error('Consulta inesperada');};
  const glpiCall=async(route,o={})=>{
   operations.push({route,...o});
   if(route==='/initSession')return {body:{session_token:'test-session'}};
@@ -17,11 +17,13 @@ function fixture({exists=false,taskOverrides={},timeout=false,previous=false,dry
   if(route==='/Ticket/1234')return {body:{id:1234,status:2,is_deleted:0}};
   if(route.startsWith('/Ticket/1234/TicketTask?'))return {body:[...tasks],range:tasks.length?`0-${tasks.length-1}/${tasks.length}`:null};
   if(route==='/TicketTask') {tasks.push({id:20,...o.data.input});if(timeout)throw Error('Falha simulada');return {body:{id:20}};}
+  if(route==='/TicketTask/1'&&o.method==='PUT'){Object.assign(tasks[0],o.data.input);return {body:[{id:1}]};}
+  if(route==='/TicketTask/1')return {body:tasks[0]};
   if(route==='/TicketTask/20')return {body:{...tasks.at(-1),users_id:281,...(wrongSaved?{actiontime:1}:{})}};
   throw Error('Endpoint inesperado');
  };
  const events=[];
- return {document,operations,events,options:{env:{SUPABASE_SECRET_KEY:'test-secret',GLPI_TASK_APP_TOKEN:'test-app',GLPI_TASK_USER_TOKEN:'test-user',DRY_RUN:dry?'true':'false',MANUAL_FROM:'2026-11-16'},call,glpiCall,report:e=>events.push(e),log:()=>{}}};
+ return {document,operations,events,tasks,options:{env:{SUPABASE_SECRET_KEY:'test-secret',GLPI_TASK_APP_TOKEN:'test-app',GLPI_TASK_USER_TOKEN:'test-user',DRY_RUN:dry?'true':'false',MANUAL_FROM:'2026-11-16'},call,glpiCall,report:e=>events.push(e),log:()=>{}}};
 }
 test('agrupa por número GLPI e data, soma todas as horas e preserva os textos',()=>{
  const f=fixture(),p=glpiPlan(f.document,{from:'2026-11-16',to:'2026-11-16'});assert.equal(p.length,1);assert.equal(p[0].minutes,90);assert.match(p[0].notes,/Chamado GLPI 1234/);assert.match(p[0].notes,/GLPI \(1234\) - testes/);
@@ -56,3 +58,5 @@ test('cliente GLPI bloqueia outros endpoints, métodos e escrita no modo leitura
 });
 
 test('GLPI aguarda TechPro e atualiza status somente após confirmar tarefa',async()=>{const f=fixture();f.document.entries.forEach(e=>e.status='ready');assert.equal(glpiPlan(f.document,{from:'2026-11-16',to:'2026-11-16'}).length,0);const g=fixture();await runGlpi(g.options);const read=g.operations.findIndex(o=>o.route==='/TicketTask/20'),patch=g.operations.findIndex(o=>o.method==='PATCH'&&o.route.startsWith('/rest/v1/timesheet_workspaces?'));assert(patch>read);assert(g.operations[patch].data.document.entries.every(e=>e.status==='glpi'));});
+
+test('complementa tarefa própria confirmada ao incluir novo período na mesma data',async()=>{const f=fixture({exists:true,previousConfirmed:true});f.document.entries[0].status='glpi';const prior=glpiPlan({...f.document,entries:[f.document.entries[0]]},{from:'2026-11-16',to:'2026-11-16'})[0];f.tasks[0].content=prior.notes;f.tasks[0].actiontime=3600;await runGlpi(f.options);assert.equal(f.operations.filter(o=>o.method==='POST'&&o.route==='/TicketTask').length,0);assert.equal(f.operations.filter(o=>o.method==='PUT'&&o.route==='/TicketTask/1').length,1);assert.equal(f.tasks[0].actiontime,5400);assert(f.events.some(e=>e.updatedTask===true));});
