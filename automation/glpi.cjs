@@ -30,7 +30,8 @@ function matchingTask(task,group,author) {
 async function glpiRequest(route,{headers={},method='GET',data,allowCreate=false}={}) {
  const reads=/^\/(?:initSession|killSession|getFullSession|getMyProfiles|getMyEntities\?is_recursive=true|getActiveEntities|Ticket\/\d+(?:\/TicketTask\?range=\d+-\d+)?|TicketTask\/\d+)$/;
  const context=method==='POST'&&((route==='/changeActiveEntities'&&Object.keys(data||{}).length===2&&data.is_recursive===true&&(data.entities_id==='all'||(Number.isSafeInteger(data.entities_id)&&data.entities_id>=0)))||(route==='/changeActiveProfile'&&Number.isSafeInteger(data?.profiles_id)&&data.profiles_id>0&&Object.keys(data).length===1));
- if(!(method==='GET'&&reads.test(route))&&!context&&!(method==='POST'&&route==='/TicketTask'&&allowCreate))throw Error('Operação GLPI fora do escopo autorizado.');
+ const update=method==='PUT'&&/^\/TicketTask\/\d+$/.test(route)&&allowCreate&&Number(route.split('/').pop())===data?.input?.id;
+ if(!(method==='GET'&&reads.test(route))&&!context&&!update&&!(method==='POST'&&route==='/TicketTask'&&allowCreate))throw Error('Operação GLPI fora do escopo autorizado.');
  let response;
  try{response=await fetch(BASE+route,{method,headers:{Accept:'application/json','Content-Type':'application/json',...headers},body:data?JSON.stringify(data):undefined,redirect:'error',signal:AbortSignal.timeout(45000)});}catch{throw Error('Falha de conexão com o GLPI; confira a tarefa antes de repetir.');}
  if(!response.ok){
@@ -119,7 +120,14 @@ async function runGlpi({env=process.env,now=new Date(),call=request,glpiCall=glp
     if(existing.length){if(!dry)await markGlpi(group);report({type:'item',id:group.id,state:'skipped',taskIds:existing.map(t=>t.id)});continue;}
     const receipts=await sb(`timesheet_automation_receipts?owner_id=eq.${workspace.owner_id}&entry_id=eq.${encodeURIComponent(group.id)}&select=entry_id,fingerprint,state`);
     if(!Array.isArray(receipts))throw Error('Não foi possível conferir as tentativas anteriores.');
-    if(receipts.length)throw Error('Há tentativa GLPI anterior sem tarefa na data; revisão manual necessária.');
+    // Only extend our previously confirmed task when its exact old content and
+    // duration still match entries already marked GLPI, preserving other tasks.
+    const prior={...group,entries:group.entries.filter(e=>e.status==='glpi'),texts:group.texts.filter((_,i)=>group.entries[i].status==='glpi')};
+    prior.minutes=prior.entries.reduce((sum,e)=>sum+T.duration(e.start,e.end,e.nextDay),0);
+    const candidates=prior.entries.length?tasks.filter(t=>matchingTask(t,prior,author)):[];
+    const extending=receipts.length===1&&receipts[0].state==='confirmed'&&prior.entries.length>0&&prior.entries.length<group.entries.length&&candidates.length===1;
+    if(receipts.length&&!extending)throw Error('Há tentativa GLPI anterior sem correspondência exata; revisão manual necessária.');
+    if(prior.entries.length&&!extending)throw Error('Não foi possível confirmar uma única tarefa anterior para complementar.');
     if(dry)continue;
     if(Number(ticket.status)===6)throw Error('Chamado fechado: tarefa não cadastrada.');
     const fresh=await sb('rpc/get_automation_workspace',{method:'POST',data:{p_email:'valdemir.franca@trijay.tech'}});
@@ -127,16 +135,20 @@ async function runGlpi({env=process.env,now=new Date(),call=request,glpiCall=glp
     if(!isDeepStrictEqual(current,group))throw Error('O apontamento mudou durante a execução.');
     tasks=await history(group.ticketId,api);
     if(tasks.some(t=>matchingTask(t,group,author))){await markGlpi(group);report({type:'item',id:group.id,state:'skipped'});continue;}
-    await sb('timesheet_automation_receipts',{method:'POST',data:{owner_id:workspace.owner_id,entry_id:group.id,fingerprint:group.fingerprint,state:'uncertain'}});
+    if(extending&&!tasks.some(t=>t.id===candidates[0].id&&matchingTask(t,prior,author)))throw Error('A tarefa anterior mudou antes da complementação.');
+    if(extending)await sb(`timesheet_automation_receipts?owner_id=eq.${workspace.owner_id}&entry_id=eq.${encodeURIComponent(group.id)}`,{method:'PATCH',data:{fingerprint:group.fingerprint,state:'uncertain'}});
+    else await sb('timesheet_automation_receipts',{method:'POST',data:{owner_id:workspace.owner_id,entry_id:group.id,fingerprint:group.fingerprint,state:'uncertain'}});
     report({type:'item',id:group.id,state:'unconfirmed'});
-    const added=await api('/TicketTask',{method:'POST',data:{input:{tickets_id:group.ticketId,content:'<p>'+group.texts.map(escape).join('<br>')+'</p>',actiontime:group.minutes*60,date:group.date+' '+group.start+':00',state:2,is_private:0}}});
-    if(!Number.isInteger(added.body?.id))throw Error('GLPI não confirmou o identificador da tarefa criada.');
-    const saved=(await api(`/TicketTask/${added.body.id}`)).body;
+    const input={tickets_id:group.ticketId,content:'<p>'+group.texts.map(escape).join('<br>')+'</p>',actiontime:group.minutes*60,date:group.date+' '+group.start+':00',state:2,is_private:0};
+    let taskId;
+    if(extending){taskId=candidates[0].id;await api(`/TicketTask/${taskId}`,{method:'PUT',data:{input:{id:taskId,...input}}});}
+    else {const added=await api('/TicketTask',{method:'POST',data:{input}});taskId=added.body?.id;if(!Number.isInteger(taskId))throw Error('GLPI não confirmou o identificador da tarefa criada.');}
+    const saved=(await api(`/TicketTask/${taskId}`)).body;
     if(Number(saved?.users_id)!==author||Number(saved?.tickets_id)!==group.ticketId||String(saved.date).slice(0,10)!==group.date||Number(saved.actiontime)!==group.minutes*60||Number(saved.state)!==2||plain(saved.content)!==plain(group.texts.map(escape).join('<br>')))throw Error('A tarefa GLPI não foi confirmada com autor, data, texto e duração esperados.');
     report({type:'item',id:group.id,state:'confirmed'});
     await markGlpi(group);
     await sb(`timesheet_automation_receipts?owner_id=eq.${workspace.owner_id}&entry_id=eq.${encodeURIComponent(group.id)}`,{method:'PATCH',data:{state:'confirmed'}});
-    report({type:'item',id:group.id,state:'complete',taskId:added.body.id});
+    report({type:'item',id:group.id,state:'complete',taskId,updatedTask:extending});
    }catch(e){failed++;report({type:'item',id:group.id,error:e.message});}
   }
   if(failed)throw Error(`${failed} grupo(s) GLPI com pendências. Consulte os detalhes do relatório.`);
