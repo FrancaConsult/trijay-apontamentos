@@ -9,7 +9,7 @@ function message(result,env={}) {
   const service=env.REPORT_SERVICE==='GLPI'?'GLPI':'Tech Pro';
   const ok=result.status==='success'&&env.WORKER_OUTCOME!=='failure';
   const period=result.period?`${br(result.period.from)} a ${br(result.period.to)}`:'Período não apurado';
-  const line=i=>`- ${i.project} | ${i.minutes} min | ${br(i.targetDate||i.date)} | ${i.targetNotes||i.notes}${i.taskId?' | Tarefa criada: '+i.taskId:''}${i.error?' | Pendência: '+i.error:''}`;
+  const line=i=>`- ${i.project} | ${i.minutes} min | ${br(i.targetDate||i.date)} | ${i.targetNotes||i.notes}${i.taskId?' | Tarefa '+(i.updatedTask?'atualizada':'criada')+': '+i.taskId:''}${i.error?' | Pendência: '+i.error:''}`;
   const section=(title,rows)=>title+'\n'+(rows.length?rows.map(line).join('\n'):'Nenhum.');
   const runUrl=env.GITHUB_REPOSITORY&&env.GITHUB_RUN_ID?`https://github.com/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`:'';
   return {subject:`[Trijay] ${ok?'Concluído':'Erro ou pendência'} - ${period}`,textContent:[
