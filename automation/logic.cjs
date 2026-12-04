@@ -21,7 +21,7 @@ function projectFor(entry, projects) {
   if(!selected) throw Error('Projeto não encontrado no aplicativo.');
   const client = normalize(selected.client).replace(/\s+AMS$/,'');
   const glpi = /\b(?:GLPI|GPLI)\b/i.test(entry.activity);
-  if(client==='TAURUS HELMETS' && glpi && /\b7014\b/.test(entry.activity)) {
+  if(client==='TAURUS HELMETS' && glpi && /\b(?:7014|7044|7045)\b/.test(entry.activity)) {
     const found=projects.filter(p=>normalize(p.client)==='TAURUS HELMETS' && /GODEEP/i.test(p.techpro));
     if(found.length!==1) throw Error('Projeto GoDeep não definido.'); return found[0];
   }
