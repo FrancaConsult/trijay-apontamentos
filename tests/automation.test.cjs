@@ -31,7 +31,8 @@ test('GLPI resolve AMS sem alterar a descrição da coluna H',()=>{
   assert.equal(item.project.id,'project-3'); assert.equal(item.notes,'16/11/2026 - [CBC] Chamado GLPI 6950 - 1h');
 });
 test('exceções GoDeep e CBC interno são respeitadas',()=>{
-  assert.equal(L.projectFor(entry({projectId:'project-9',activity:'GLPI 7014'}),T.seed()).id,'project-9');
+  for(const ticket of [7014,7044,7045]) assert.equal(L.projectFor(entry({projectId:'project-9',activity:'GLPI '+ticket}),T.seed()).id,'project-9');
+  assert.equal(L.projectFor(entry({projectId:'project-8',activity:'GLPI 7044'}),T.seed()).id,'project-8');
   assert.equal(L.projectFor(entry({activity:'Interno Teste ZHYP'}),T.seed()).id,'project-1');
 });
 test('rascunhos e dados antigos ficam fora; duplicados de períodos diferentes permanecem',()=>{
